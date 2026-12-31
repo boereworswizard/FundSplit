@@ -38,6 +38,31 @@ SCHEMA = vol.Schema(
 )
 
 
+def _validate(user_input: dict[str, Any]) -> dict[str, str]:
+    name_1 = user_input[CONF_NAME_1].strip()
+    name_2 = user_input[CONF_NAME_2].strip()
+    if not name_1 or not name_2:
+        return {"base": "name_required"}
+    if name_1.casefold() == name_2.casefold():
+        return {"base": "same_name"}
+    return {}
+
+
+def _members(user_input: dict[str, Any], ids: list[str]) -> list[dict[str, Any]]:
+    return [
+        {
+            "id": ids[0],
+            "name": user_input[CONF_NAME_1].strip(),
+            "person": user_input.get(CONF_PERSON_1),
+        },
+        {
+            "id": ids[1],
+            "name": user_input[CONF_NAME_2].strip(),
+            "person": user_input.get(CONF_PERSON_2),
+        },
+    ]
+
+
 class FundSplitConfigFlow(ConfigFlow, domain=DOMAIN):
     """Set up the two people who share expenses."""
 
@@ -55,33 +80,42 @@ class FundSplitConfigFlow(ConfigFlow, domain=DOMAIN):
         self._abort_if_unique_id_configured()
 
         errors: dict[str, str] = {}
-        if user_input is not None:
-            name_1 = user_input[CONF_NAME_1].strip()
-            name_2 = user_input[CONF_NAME_2].strip()
-            if not name_1 or not name_2:
-                errors["base"] = "name_required"
-            elif name_1.casefold() == name_2.casefold():
-                errors["base"] = "same_name"
-            else:
-                members = [
-                    {
-                        "id": uuid.uuid4().hex[:8],
-                        "name": name_1,
-                        "person": user_input.get(CONF_PERSON_1),
-                    },
-                    {
-                        "id": uuid.uuid4().hex[:8],
-                        "name": name_2,
-                        "person": user_input.get(CONF_PERSON_2),
-                    },
-                ]
-                return self.async_create_entry(
-                    title="FundSplit", data={CONF_MEMBERS: members}
-                )
+        if user_input is not None and not (errors := _validate(user_input)):
+            ids = [uuid.uuid4().hex[:8], uuid.uuid4().hex[:8]]
+            return self.async_create_entry(
+                title="FundSplit", data={CONF_MEMBERS: _members(user_input, ids)}
+            )
 
         return self.async_show_form(
             step_id="user",
             data_schema=self.add_suggested_values_to_schema(SCHEMA, user_input),
+            errors=errors,
+        )
+
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Rename or relink the two people, keeping their ids and so their history."""
+        entry = self._get_reconfigure_entry()
+        first, second = entry.data[CONF_MEMBERS]
+
+        errors: dict[str, str] = {}
+        if user_input is not None and not (errors := _validate(user_input)):
+            members = _members(user_input, [first["id"], second["id"]])
+            return self.async_update_reload_and_abort(
+                entry, data={**entry.data, CONF_MEMBERS: members}
+            )
+
+        current = {
+            CONF_NAME_1: first["name"],
+            CONF_PERSON_1: first.get("person"),
+            CONF_NAME_2: second["name"],
+            CONF_PERSON_2: second.get("person"),
+        }
+        suggested = user_input or {k: v for k, v in current.items() if v}
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=self.add_suggested_values_to_schema(SCHEMA, suggested),
             errors=errors,
         )
 

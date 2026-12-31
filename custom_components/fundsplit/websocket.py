@@ -8,8 +8,9 @@ import voluptuous as vol
 
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
-from .const import CONF_AI_TASK_ENTITY, DOMAIN
+from .const import CONF_AI_TASK_ENTITY, DOMAIN, SIGNAL_UPDATED
 from .ledger import SPLIT_MODES, LedgerError
 from .manager import FundSplitManager
 from .receipt import async_scan_receipt
@@ -42,6 +43,7 @@ def _wrap(handler):
 @callback
 def async_register_websocket(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_state)
+    websocket_api.async_register_command(hass, ws_subscribe)
     websocket_api.async_register_command(hass, ws_add_expense)
     websocket_api.async_register_command(hass, ws_settle)
     websocket_api.async_register_command(hass, ws_delete)
@@ -55,6 +57,29 @@ def async_register_websocket(hass: HomeAssistant) -> None:
 @_wrap
 async def ws_state(manager: FundSplitManager, msg: dict[str, Any]) -> Any:
     return manager.snapshot()
+
+
+@websocket_api.websocket_command({vol.Required("type"): "fundsplit/subscribe"})
+@callback
+def ws_subscribe(hass: HomeAssistant, connection, msg: dict[str, Any]) -> None:
+    """Tell the panel whenever the ledger changes.
+
+    Home Assistant only lets admins subscribe to custom bus events, so the panel
+    needs its own subscription to stay live for everyone.
+    """
+    manager = _manager(hass)
+    if manager is None:
+        connection.send_error(msg["id"], "not_ready", "FundSplit is not set up")
+        return
+
+    @callback
+    def forward() -> None:
+        connection.send_message(websocket_api.event_message(msg["id"], {}))
+
+    connection.subscriptions[msg["id"]] = async_dispatcher_connect(
+        hass, f"{SIGNAL_UPDATED}_{manager.entry_id}", forward
+    )
+    connection.send_result(msg["id"])
 
 
 @websocket_api.websocket_command(
@@ -91,13 +116,17 @@ async def ws_add_expense(manager: FundSplitManager, msg: dict[str, Any]) -> Any:
         vol.Optional("from"): str,
         vol.Optional("to"): str,
         vol.Optional("amount"): vol.Coerce(float),
+        # Without "amount": the outstanding cents the user was shown and confirmed.
+        vol.Optional("expected_cents"): int,
         vol.Optional("date"): str,
     }
 )
 @websocket_api.async_response
 @_wrap
 async def ws_settle(manager: FundSplitManager, msg: dict[str, Any]) -> Any:
-    if "amount" in msg and "from" in msg and "to" in msg:
+    if "amount" in msg:
+        if "from" not in msg or "to" not in msg:
+            raise LedgerError("'from' and 'to' are required with 'amount'")
         await manager.async_add_settlement(
             from_member=msg["from"],
             to_member=msg["to"],
@@ -106,7 +135,13 @@ async def ws_settle(manager: FundSplitManager, msg: dict[str, Any]) -> Any:
             created_by=msg["_actor"],
         )
     else:
-        await manager.async_settle_all(created_by=msg["_actor"])
+        await manager.async_settle_all(
+            from_member=msg.get("from"),
+            to_member=msg.get("to"),
+            expected_cents=msg.get("expected_cents"),
+            date=msg.get("date"),
+            created_by=msg["_actor"],
+        )
     return manager.snapshot()
 
 

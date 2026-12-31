@@ -16,7 +16,7 @@ from .const import (
     EVENT_SETTLEMENT_ADDED,
     SIGNAL_UPDATED,
 )
-from .ledger import Ledger, LedgerError
+from .ledger import Ledger
 
 
 def _today():
@@ -106,16 +106,21 @@ class FundSplitManager:
         )
         return settlement
 
-    async def async_settle_all(self, created_by: str | None = None) -> dict[str, Any]:
+    async def async_settle_all(
+        self,
+        from_member: str | None = None,
+        to_member: str | None = None,
+        expected_cents: int | None = None,
+        date: str | None = None,
+        created_by: str | None = None,
+    ) -> dict[str, Any]:
         """Record a settlement for the full outstanding balance."""
-        payments = self.ledger.simplify()
-        if not payments:
-            raise LedgerError("Nothing to settle: balances are already even")
-        pay = payments[0]
+        pay = self.ledger.full_settlement(from_member, to_member, expected_cents)
         return await self.async_add_settlement(
             from_member=pay["from"],
             to_member=pay["to"],
             amount=pay["amount"] / 100,
+            date=date,
             created_by=created_by,
         )
 

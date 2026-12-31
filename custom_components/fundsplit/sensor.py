@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
@@ -10,6 +11,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.event import async_track_time_change
 
 from .const import CURRENCY, DOMAIN, SIGNAL_UPDATED
 from .manager import FundSplitManager
@@ -125,6 +127,18 @@ class MonthSpendSensor(_Base):
 
     def __init__(self, manager: FundSplitManager) -> None:
         super().__init__(manager, "month_spend")
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+
+        @callback
+        def _midnight(_now: datetime) -> None:
+            self.async_write_ha_state()
+
+        # A new month changes the value even when nobody adds an expense.
+        self.async_on_remove(
+            async_track_time_change(self.hass, _midnight, hour=0, minute=0, second=0)
+        )
 
     @property
     def native_value(self) -> float:

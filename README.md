@@ -10,6 +10,9 @@ Amounts are in **South African rand (ZAR)**.
 3. **Settings → Devices & services → Add integration → FundSplit**, then enter the two people (optionally linking each to an HA `person`).
 4. A **FundSplit** item appears in the sidebar.
 
+To rename someone or link them to an HA `person` later, use **⋮ → Reconfigure** on the FundSplit integration.
+Don't remove and re-add it: that starts a new, empty ledger.
+
 ## Using it
 
 The sidebar panel shows who owes whom, lets you add expenses (split equally, "the other person owes all",
@@ -45,7 +48,7 @@ category, and a 12-month trend. Settlements are not counted as spending.
 ## Services
 
 * `fundsplit.add_expense` - `description`, `amount`, `paid_by`; optional `split_mode` (`equal`, `shares`, `percent`, `exact`), `split_values`, `date`, `category`. `paid_by` accepts a name or person entity id.
-* `fundsplit.settle_up` - no arguments settles the full outstanding balance; or give `from`, `to` and `amount`.
+* `fundsplit.settle_up` - no arguments settles the full outstanding balance; or give `from`, `to` and `amount`. `date` is optional either way. `from`/`to` without `amount` settles in full, but only if that is who owes whom.
 * `fundsplit.update_expense` - same fields as `add_expense` plus the `id` of the expense to replace.
 * `fundsplit.delete_item` - soft-deletes an expense or settlement by `id`.
 
@@ -72,3 +75,7 @@ The ledger (`custom_components/fundsplit/ledger.py`) is pure Python with no HA d
 ```
 pip install pytest && pytest
 ```
+
+`tests/test_integration.py` runs against real Home Assistant and is skipped unless
+`pytest-homeassistant-custom-component` is installed. `tests/panel.test.cjs` drives the panel in a
+browser: `node tests/panel.test.cjs` (needs `playwright`).
