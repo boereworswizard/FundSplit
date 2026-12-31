@@ -274,3 +274,24 @@ def test_insights_in_snapshot_and_shares_sum_to_total():
     snap = lg.snapshot()
     month = snap["insights"][-1]
     assert sum(month["share"].values()) == month["total"] == 5
+
+
+# -- settling in full ------------------------------------------------------
+
+
+def test_full_settlement_checks_what_the_caller_expects(lg):
+    lg.add_expense("Groceries", 100, "a")
+    owed = {"from": "s", "to": "a", "amount": 5000}
+    assert lg.full_settlement() == owed
+    assert lg.full_settlement("Sam", "Alex", 5000) == owed
+    with pytest.raises(LedgerError, match="Sam owes Alex"):
+        lg.full_settlement("Alex", "Sam")
+    with pytest.raises(LedgerError, match="Sam owes Alex"):
+        lg.full_settlement(to_member="Sam")
+    with pytest.raises(LedgerError, match="balance has changed"):
+        lg.full_settlement("Sam", "Alex", 4000)
+
+
+def test_full_settlement_when_even(lg):
+    with pytest.raises(LedgerError, match="Nothing to settle"):
+        lg.full_settlement()

@@ -128,44 +128,81 @@ class FundSplitPanel extends HTMLElement {
     this._error = null;
     this._showForm = false;
     this._busy = false;
+    this._loadFailed = false;
+    this._conn = null; // set while live updates are running
     this._unsub = null;
-    this._prefill = null;
+    this._attempt = 0;
+    this._retry = null;
+    this._onReady = () => this._subscribe();
+    this._prefill = null; // field values to open the expense form with
     this._editing = null; // { type: "expense" | "settlement", item }
     this._scanning = false;
-    this._skipDraft = false;
+    this._newForm = false; // force the next render to rebuild an open form
     this._tab = "overview"; // "overview" | "insights"
     this._month = null; // selected insights month (YYYY-MM); null = current
   }
 
   set hass(hass) {
-    const first = !this._hass;
     this._hass = hass;
     this.toggleAttribute("dark", !!hass.themes?.darkMode);
-    if (first) this._init();
+    this._start();
   }
 
   set narrow(v) { this._narrow = v; this._render(); }
   set panel(_) {}
   set route(_) {}
 
-  async _init() {
-    await this._load();
-    // Refresh whenever anyone (UI, service call, automation) changes the ledger.
-    const names = ["fundsplit_expense_added", "fundsplit_settlement_added", "fundsplit_item_deleted", "fundsplit_item_updated"];
-    const unsubs = await Promise.all(
-      names.map((n) => this._hass.connection.subscribeEvents(() => this._load(), n))
-    );
-    this._unsub = () => unsubs.forEach((u) => u());
+  // Home Assistant detaches a panel left in the background and later re-attaches
+  // the same element, so live updates have to stop and start with it.
+  connectedCallback() { this._start(); }
+  disconnectedCallback() { this._stop(); }
+
+  _start() {
+    if (!this.isConnected || !this._hass || this._conn) return;
+    this._conn = this._hass.connection;
+    this._conn.addEventListener("ready", this._onReady);
+    this._subscribe();
   }
 
-  disconnectedCallback() { if (this._unsub) { this._unsub(); this._unsub = null; } }
+  _stop() {
+    if (!this._conn) return;
+    this._conn.removeEventListener("ready", this._onReady);
+    this._conn = null;
+    this._attempt++; // abandon any subscribe still in flight
+    clearTimeout(this._retry);
+    this._release(this._unsub);
+    this._unsub = null;
+  }
+
+  _release(unsub) { Promise.resolve(unsub?.()).catch(() => {}); }
+
+  /** Reload whenever anyone (UI, service call, automation) changes the ledger. */
+  async _subscribe() {
+    const attempt = ++this._attempt;
+    clearTimeout(this._retry);
+    this._unsub = null; // after a reconnect the old subscription is already gone
+    try {
+      const unsub = await this._conn.subscribeMessage(
+        () => this._load(), { type: "fundsplit/subscribe" }, { resubscribe: false });
+      if (attempt !== this._attempt) { this._release(unsub); return; }
+      this._unsub = unsub;
+    } catch (_) {
+      if (attempt !== this._attempt) return;
+      // E.g. Home Assistant is still starting up.
+      this._retry = setTimeout(() => this._subscribe(), 5000);
+    }
+    await this._load(); // pick up anything missed while not subscribed
+  }
 
   async _load() {
     try {
       this._state = await this._hass.callWS({ type: "fundsplit/state" });
-      this._error = null;
+      // Leave errors from the user's own actions on screen.
+      if (this._loadFailed) this._error = null;
+      this._loadFailed = false;
     } catch (err) {
       this._error = err.message || "Could not load FundSplit";
+      this._loadFailed = true;
     }
     this._render();
   }
@@ -204,19 +241,45 @@ class FundSplitPanel extends HTMLElement {
 
   _render() {
     const root = this.shadowRoot;
-    // Preserve form input while re-rendering on background updates.
-    const draft = this._skipDraft ? null : this._readDraft();
-    this._skipDraft = false;
-    root.innerHTML = `<style>${STYLE}</style>
-      <header>
-        ${this._narrow ? '<button id="menu" aria-label="Menu">☰</button>' : ""}
-        <h1>FundSplit</h1>
-      </header>
-      <main>${this._body()}</main>
-      <input type="file" id="file" accept="image/*" class="hidden">`;
+    if (!root.querySelector("main")) {
+      root.innerHTML = `<style>${STYLE}</style><header></header><main></main>
+        <input type="file" id="file" accept="image/*" class="hidden">`;
+      const file = root.getElementById("file");
+      file.addEventListener("change", () => {
+        const picked = file.files[0];
+        file.value = "";
+        if (picked) this._scan(picked);
+      });
+    }
+    root.querySelector("header").innerHTML =
+      `${this._narrow ? '<button id="menu" aria-label="Menu">☰</button>' : ""}<h1>FundSplit</h1>`;
     root.getElementById("menu")?.addEventListener("click", () =>
       this.dispatchEvent(new Event("hass-toggle-menu", { bubbles: true, composed: true })));
-    this._bind(draft);
+
+    const main = root.querySelector("main");
+    const next = document.createElement("template");
+    next.innerHTML = this._body();
+    const oldForm = main.querySelector("form");
+    const newForm = next.content.querySelector("form");
+    // Leave a form that is still open untouched in the page, so an update never
+    // resets a field, steals focus or closes the phone's keyboard.
+    const kept = !this._newForm && oldForm && newForm?.dataset.key === oldForm.dataset.key ? oldForm : null;
+    if (kept) {
+      kept.querySelectorAll("[type=submit], .scan").forEach((b) => {
+        b.disabled = b.type === "submit" ? this._busy : this._scanning;
+      });
+      [...main.childNodes].forEach((n) => { if (n !== kept) n.remove(); });
+      const nodes = [...next.content.childNodes];
+      const at = nodes.indexOf(newForm);
+      kept.before(...nodes.slice(0, at));
+      kept.after(...nodes.slice(at + 1));
+    } else {
+      if (!this._newForm) this._saveDraft();
+      next.innerHTML = this._body(); // again, now with any saved draft
+      main.replaceChildren(next.content);
+    }
+    this._newForm = false;
+    this._bind(kept);
   }
 
   _body() {
@@ -274,16 +337,17 @@ class FundSplitPanel extends HTMLElement {
 
   _settlementForm() {
     const s = this._state;
-    const a = this._editing.item;
+    const item = this._editing.item;
+    const a = { ...item, amount: item.amount / 100, ...this._editing.draft };
     const opts = (sel) => s.members.map((m) => `<option value="${m.id}" ${m.id === sel ? "selected" : ""}>${m.name}</option>`).join("");
-    return `<form class="card" id="settleform">
+    return `<form class="card" id="settleform" data-key="${item.id}">
       <h2>Edit settlement</h2>
       <div class="row">
         <label>Paid by<select name="from">${opts(a.from)}</select></label>
         <label>Paid to<select name="to">${opts(a.to)}</select></label>
       </div>
       <div class="row">
-        <label>Amount (ZAR)<input name="amount" type="number" inputmode="decimal" step="0.01" min="0.01" value="${a.amount / 100}" required></label>
+        <label>Amount (ZAR)<input name="amount" type="number" inputmode="decimal" step="0.01" min="0.01" value="${a.amount}" required></label>
         <label>Date<input name="date" type="date" value="${a.date}"></label>
       </div>
       <div class="actions">
@@ -306,8 +370,11 @@ class FundSplitPanel extends HTMLElement {
     const me = pf.paid_by ?? this._currentMemberId();
     const opts = s.members.map((m) => `<option value="${m.id}" ${m.id === me ? "selected" : ""}>${m.name}</option>`).join("");
     const sel = (v) => (pf.split === v ? "selected" : "");
-    const cats = s.categories.map((c) => `<option ${c === pf.category ? "selected" : ""}>${c}</option>`).join("");
-    return `<form class="card" id="form">
+    // Keep a category that has since been retired available on entries that use it.
+    const known = !pf.category || s.categories.includes(pf.category);
+    const cats = (known ? s.categories : [...s.categories, pf.category])
+      .map((c) => `<option ${c === pf.category ? "selected" : ""}>${this._esc(c)}</option>`).join("");
+    return `<form class="card" id="form" data-key="${this._editing?.item.id ?? "new"}">
       ${this._editing ? "<h2>Edit expense</h2>" : ""}
       <button type="button" class="secondary scan" ${this._scanning ? "disabled" : ""}>📷 Scan receipt</button>
       <label>Description<input name="description" required maxlength="80" value="${this._esc(pf.description ?? "").replace(/"/g, "&quot;")}" autofocus></label>
@@ -489,14 +556,20 @@ class FundSplitPanel extends HTMLElement {
 
   // ---- events ----------------------------------------------------------
 
-  _readDraft() {
-    const f = this.shadowRoot.getElementById("form");
-    if (!f) return null;
-    return Object.fromEntries(new FormData(f).entries());
+  _formValues(form) { return Object.fromEntries(new FormData(form).entries()); }
+
+  /** Remember what was typed when an open form leaves the page (switching tabs). */
+  _saveDraft() {
+    const form = this.shadowRoot.getElementById("form");
+    if (form && this._showForm) this._prefill = { ...this._prefill, ...this._formValues(form) };
+    const sform = this.shadowRoot.getElementById("settleform");
+    if (sform && this._editing) this._editing.draft = this._formValues(sform);
   }
 
-  _bind(draft) {
+  /** Attach listeners to everything just rendered; `kept` is a form that already has them. */
+  _bind(kept) {
     const root = this.shadowRoot;
+    const fresh = (sel) => [...root.querySelectorAll(sel)].filter((el) => !kept?.contains(el));
     root.querySelectorAll("[data-tab]").forEach((b) =>
       b.addEventListener("click", () => { this._tab = b.dataset.tab; this._render(); }));
     if (this._tab === "insights") {
@@ -514,9 +587,9 @@ class FundSplitPanel extends HTMLElement {
       return;
     }
     root.getElementById("add")?.addEventListener("click", () => { this._showForm = true; this._render(); });
-    root.getElementById("cancel")?.addEventListener("click", () => {
+    fresh("#cancel").forEach((b) => b.addEventListener("click", () => {
       this._showForm = false; this._prefill = null; this._editing = null; this._render();
-    });
+    }));
     root.querySelectorAll(".edit").forEach((btn) =>
       btn.addEventListener("click", () => {
         const item = this._state.activity.find((a) => a.id === btn.dataset.id);
@@ -524,21 +597,18 @@ class FundSplitPanel extends HTMLElement {
         this._editing = { type: item.type, item };
         this._showForm = item.type === "expense";
         this._prefill = item.type === "expense" ? this._editDraft(item) : null;
-        this._skipDraft = true;
+        this._newForm = true;
         this._render();
         this.shadowRoot.querySelector("form")?.scrollIntoView({ behavior: "smooth", block: "center" });
       }));
-    const file = root.getElementById("file");
-    root.querySelectorAll(".scan").forEach((b) => b.addEventListener("click", () => file.click()));
-    file.addEventListener("change", () => {
-      const picked = file.files[0];
-      file.value = "";
-      if (picked) this._scan(picked);
-    });
+    fresh(".scan").forEach((b) =>
+      b.addEventListener("click", () => root.getElementById("file").click()));
     root.getElementById("settle")?.addEventListener("click", () => {
       const pay = this._state.payments[0];
       if (confirm(`Record ${this._name(pay.from)} paying ${this._name(pay.to)} ${rand(pay.amount)}?`)) {
-        this._call({ type: "fundsplit/settle" });
+        // Send what was confirmed; the server refuses if the balance has moved since.
+        this._call({ type: "fundsplit/settle", from: pay.from, to: pay.to, expected_cents: pay.amount })
+          .then((ok) => { if (!ok) this._load(); });
       }
     });
     root.querySelectorAll(".del").forEach((btn) =>
@@ -546,11 +616,12 @@ class FundSplitPanel extends HTMLElement {
         if (confirm("Delete this entry?")) this._call({ type: "fundsplit/delete", item_id: btn.dataset.id });
       }));
 
+    if (kept) return;
     const sform = root.getElementById("settleform");
     if (sform) {
       sform.addEventListener("submit", async (e) => {
         e.preventDefault();
-        const f = Object.fromEntries(new FormData(sform).entries());
+        const f = this._formValues(sform);
         const ok = await this._call({
           type: "fundsplit/update_settlement", item_id: this._editing.item.id,
           from: f.from, to: f.to, amount: parseFloat(f.amount), date: f.date || undefined,
@@ -562,7 +633,6 @@ class FundSplitPanel extends HTMLElement {
     }
     const form = root.getElementById("form");
     if (!form) return;
-    if (draft) for (const [k, v] of Object.entries(draft)) if (form.elements[k]) form.elements[k].value = v;
     const sync = () => this._syncSplitExtra(form);
     form.elements.split.addEventListener("change", sync);
     form.elements.paid_by.addEventListener("change", sync);
@@ -589,7 +659,7 @@ class FundSplitPanel extends HTMLElement {
   }
 
   async _submit(form) {
-    const f = Object.fromEntries(new FormData(form).entries());
+    const f = this._formValues(form);
     const payer = f.paid_by;
     const other = this._state.members.find((m) => m.id !== payer).id;
     const msg = {
@@ -641,9 +711,10 @@ class FundSplitPanel extends HTMLElement {
       const draft = await this._hass.callWS({
         type: "fundsplit/scan_receipt", image, mime_type: "image/jpeg",
       });
-      this._prefill = this._editing ? { ...this._prefill, ...draft } : draft;
+      this._saveDraft();
+      this._prefill = { ...this._prefill, ...draft }; // scanned values win over typed ones
       this._showForm = true;
-      this._skipDraft = true; // let the scanned values replace whatever was typed
+      this._newForm = true;
     } catch (err) {
       this._error = err.message || "Couldn't read that receipt";
     } finally {

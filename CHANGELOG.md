@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.1
+- Fixed a typed percentage or exact split resetting to its default after a failed save or a background update. Typing is no longer interrupted by updates, and switching tabs or scanning a receipt keeps the rest of the form.
+- Fixed live updates for people who aren't Home Assistant admins, and after the panel has been in the background or the connection dropped.
+- **Settle up** now only records the amount you confirmed. If the balance changed in the meantime, nothing is recorded and you are asked to check it.
+- Added **Reconfigure** (Settings → Devices & services → FundSplit → ⋮) to rename the two people or change their linked HA person without losing history.
+- Editing an entry with a retired category (such as Rent) no longer erases the category.
+- "Spend this month" now resets at the start of a new month.
+- `fundsplit.settle_up` without an `amount` now uses `date`, and reports an error if `from`/`to` don't match who owes whom, instead of ignoring them.
+
 ## 0.4.0
 - New **Insights** tab: monthly spend with change vs the previous month, who paid vs whose share it was, spending by category, and a 12-month trend. Switch month with the arrows or by tapping a column. A "View as table" section shows every number.
 - Entries now show who added them (a "added by ..." tag): the household member linked to the HA user, else the HA user's name, or "Automation" for service calls with no user. Editing keeps the original author. Entries added before this update have no tag.

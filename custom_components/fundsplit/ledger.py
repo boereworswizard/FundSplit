@@ -349,6 +349,35 @@ class Ledger:
                 c += 1
         return payments
 
+    def full_settlement(
+        self,
+        from_member: str | None = None,
+        to_member: str | None = None,
+        expected_cents: int | None = None,
+    ) -> dict[str, Any]:
+        """The ``{from, to, amount}`` payment that clears the outstanding balance.
+
+        The optional arguments are what the caller believes is outstanding; raises
+        LedgerError if that is wrong, so nobody records a payment they didn't mean.
+        """
+        payer = self.resolve_member(from_member) if from_member else None
+        payee = self.resolve_member(to_member) if to_member else None
+        payments = self.simplify()
+        if not payments:
+            raise LedgerError("Nothing to settle: balances are already even")
+        pay = payments[0]
+        if (payer and payer != pay["from"]) or (payee and payee != pay["to"]):
+            raise LedgerError(
+                f"Wrong direction: {self.member_name(pay['from'])} owes "
+                f"{self.member_name(pay['to'])}, not the other way around"
+            )
+        if expected_cents is not None and expected_cents != pay["amount"]:
+            raise LedgerError(
+                "The balance has changed, so nothing was recorded. "
+                "Check the new amount and settle up again."
+            )
+        return pay
+
     def total_spend(self, month: str | None = None) -> int:
         """Total of active expenses, optionally limited to a ``YYYY-MM`` month."""
         return sum(

@@ -110,7 +110,14 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         manager = get_manager(hass)
         actor = await manager.async_actor_name(call.context.user_id)
         if "amount" not in d:
-            await _run(manager.async_settle_all(created_by=actor))
+            await _run(
+                manager.async_settle_all(
+                    from_member=d.get("from"),
+                    to_member=d.get("to"),
+                    date=d.get("date"),
+                    created_by=actor,
+                )
+            )
             return
         if "from" not in d or "to" not in d:
             raise ServiceValidationError("'from' and 'to' are required with 'amount'")

@@ -10,6 +10,16 @@
           "name_2": "Second person's name",
           "person_2": "Second person (optional HA person)"
         }
+      },
+      "reconfigure": {
+        "title": "Edit the two people",
+        "description": "Rename either person or change who they are linked to. All expenses and settlements are kept.",
+        "data": {
+          "name_1": "First person's name",
+          "person_1": "First person (optional HA person)",
+          "name_2": "Second person's name",
+          "person_2": "Second person (optional HA person)"
+        }
       }
     },
     "error": {
@@ -17,7 +27,8 @@
       "same_name": "The two names must be different."
     },
     "abort": {
-      "already_configured": "FundSplit is already set up."
+      "already_configured": "FundSplit is already set up.",
+      "reconfigure_successful": "The two people were updated."
     }
   },
   "options": {
